@@ -263,6 +263,12 @@ async def process(req: Render):
                         raise ValueError("Media source shorter than requested trim")
                     sources.append(path)
             output = await asyncio.to_thread(run_ffmpeg, req, directory, sources[:len(req.video)], sources[len(req.video):])
+            # A successful ffmpeg exit alone cannot certify a complete playable output.
+            # Reject truncated/malformed renders before writing to private Storage.
+            verified_seconds = await asyncio.to_thread(probe, output)
+            target_seconds = req.video[-1].timeline_end_ms / 1000
+            if abs(verified_seconds - target_seconds) > 0.75:
+                raise ValueError("Rendered MP4 duration differs from approved timeline")
             info = await upload_private(req, output)
         JOBS[req.job_id] = {"status":"completed", "result":info, "updated_at":time.time()}
     except Exception as e:
