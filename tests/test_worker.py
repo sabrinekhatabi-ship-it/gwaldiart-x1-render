@@ -62,3 +62,46 @@ def test_worker_requires_secret(monkeypatch):
     with pytest.raises(HTTPException) as e:
         auth("incorrect")
     assert e.value.status_code == 401
+
+
+def test_staging_preview_disabled_by_default(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import app
+    monkeypatch.delenv("STAGING_PREVIEW_ENABLED", raising=False)
+    request={
+        "project_id": str(uuid.uuid4()), "asset_id":str(uuid.uuid4()),
+        "signed_url":"https://example.test/storage/v1/object/sign/gwa-customer-media/u/p/f.mp4?token=x",
+        "clips":[{"start_ms":0,"end_ms":1100},{"start_ms":1200,"end_ms":2400}]
+    }
+    response=TestClient(app).post("/v1/preview-mp4",json=request,
+                                  headers={"Origin":"https://gwaldiart.stylo.news"})
+    assert response.status_code==403
+
+
+def test_staging_preview_requires_bearer_and_exact_origin(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import app
+    monkeypatch.setenv("STAGING_PREVIEW_ENABLED","true")
+    request={
+        "project_id": str(uuid.uuid4()), "asset_id":str(uuid.uuid4()),
+        "signed_url":"https://example.test/storage/v1/object/sign/gwa-customer-media/u/p/f.mp4?token=x",
+        "clips":[{"start_ms":0,"end_ms":1100},{"start_ms":1200,"end_ms":2400}]
+    }
+    client=TestClient(app)
+    response=client.post("/v1/preview-mp4",json=request,
+                         headers={"Origin":"https://gwaldiart.stylo.news"})
+    assert response.status_code==401
+    denied=client.post("/v1/preview-mp4",json=request,
+                       headers={"Origin":"https://untrusted.invalid", "Authorization":"Bearer invalid"})
+    assert denied.status_code==403
+
+
+def test_staging_preview_rejects_invalid_or_too_long_clips():
+    from app import DemoPreview
+    from pydantic import ValidationError
+    base={"project_id":str(uuid.uuid4()),"asset_id":str(uuid.uuid4()),
+          "signed_url":"https://example.test/private.mp4"}
+    with pytest.raises(ValidationError):
+        DemoPreview(**base,clips=[{"start_ms":0,"end_ms":3000},{"start_ms":3000,"end_ms":6000}])
+    with pytest.raises(ValidationError):
+        DemoPreview(**base,clips=[{"start_ms":1000,"end_ms":900}]*2)
