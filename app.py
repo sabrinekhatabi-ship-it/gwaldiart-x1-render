@@ -148,7 +148,7 @@ def probe(path: Path):
     return d
 
 
-async def download(client, url, dest, user_id, project_id):
+async def download(client, url, dest, user_id, project_id, max_bytes=MAX_FILE_BYTES):
     host = validate_url(url, user_id, project_id)
     verify_public_dns(host)
     size = 0
@@ -160,7 +160,7 @@ async def download(client, url, dest, user_id, project_id):
         with dest.open("wb") as f:
             async for chunk in r.aiter_bytes(65536):
                 size += len(chunk)
-                if size > MAX_FILE_BYTES:
+                if size > max_bytes:
                     raise ValueError("Media file size limit exceeded")
                 f.write(chunk)
     if not size:
@@ -177,20 +177,20 @@ def command(argv, timeout=RUN_TIMEOUT):
         raise ValueError("FFmpeg exceeded processing time limit")
 
 
-def run_ffmpeg(req: Render, directory: Path, video_files, audio_files):
+def run_ffmpeg(req: Render, directory: Path, video_files, audio_files, command_timeout=RUN_TIMEOUT):
     segments = []
     for i, (v, source) in enumerate(zip(req.video, video_files)):
         target = directory / f"clip-{i:03d}.mp4"
-        command(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-ss", str(v.source_start_ms / 1000), "-i", str(source), "-t", str((v.source_end_ms-v.source_start_ms)/1000), "-vf", f"fps=24,scale={req.width}:{req.height}:force_original_aspect_ratio=decrease,pad={req.width}:{req.height}:(ow-iw)/2:(oh-ih)/2,setsar=1", "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-r", "24", "-movflags", "+faststart", str(target)])
+        command(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-ss", str(v.source_start_ms / 1000), "-i", str(source), "-t", str((v.source_end_ms-v.source_start_ms)/1000), "-vf", f"fps=24,scale={req.width}:{req.height}:force_original_aspect_ratio=decrease,pad={req.width}:{req.height}:(ow-iw)/2:(oh-ih)/2,setsar=1", "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-r", "24", "-movflags", "+faststart", str(target)], timeout=command_timeout)
         segments.append(target)
     concat_txt = directory / "concat.txt"
     concat_txt.write_text("".join("file '" + str(p) + "'\n" for p in segments))
     silent = directory / "silent.mp4"
-    command(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_txt), "-c", "copy", str(silent)])
+    command(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_txt), "-c", "copy", str(silent)], timeout=command_timeout)
     output = directory / "finished.mp4"
     duration = req.video[-1].timeline_end_ms/1000
     if not audio_files:
-        command(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", str(silent), "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", str(duration), "-c:v", "copy", "-c:a", "aac", "-shortest", "-movflags", "+faststart", str(output)])
+        command(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", str(silent), "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", str(duration), "-c:v", "copy", "-c:a", "aac", "-shortest", "-movflags", "+faststart", str(output)], timeout=command_timeout)
         return output
     argv = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", str(silent)]
     for source in audio_files:
@@ -207,7 +207,7 @@ def run_ffmpeg(req: Render, directory: Path, video_files, audio_files):
         filters.append(chain)
     filters.append("".join(f"[a{i}]" for i in range(len(req.audio))) + f"amix=inputs={len(req.audio)}:duration=longest:normalize=0,alimiter=limit=0.95[mix]")
     argv += ["-filter_complex", ";".join(filters), "-map", "0:v:0", "-map", "[mix]", "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-t", str(duration), "-movflags", "+faststart", str(output)]
-    command(argv)
+    command(argv,timeout=command_timeout)
     return output
 
 
@@ -439,7 +439,7 @@ async def preview_private_mp4(req: DemoPreview, request: Request, authorization:
     try:
         source = folder / "source.mp4"
         async with httpx.AsyncClient(timeout=httpx.Timeout(60,connect=10),follow_redirects=False) as client:
-            downloaded = await download(client, req.signed_url, source, user_id, req.project_id)
+            downloaded = await download(client, req.signed_url, source, user_id, req.project_id, max_bytes=40*1024*1024)
         if downloaded > 40 * 1024 * 1024:
             raise HTTPException(413, "Source too large for staging demo")
         source_duration = await asyncio.to_thread(probe, source)
@@ -453,7 +453,7 @@ async def preview_private_mp4(req: DemoPreview, request: Request, authorization:
                         timeline_end_ms=sum(x.end_ms-x.start_ms for x in req.clips[:i+1]))
                    for i,c in enumerate(req.clips)],
         )
-        output = await asyncio.to_thread(run_ffmpeg,request_model,folder,[source,source],[])
+        output = await asyncio.to_thread(run_ffmpeg,request_model,folder,[source,source],[],60)
         finished_duration = await asyncio.to_thread(probe, output)
         target = sum(c.end_ms-c.start_ms for c in req.clips)/1000
         if abs(finished_duration - target)>0.75:
