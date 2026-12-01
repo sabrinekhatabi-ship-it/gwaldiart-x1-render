@@ -1,0 +1,73 @@
+name: Verify private FFmpeg renderer
+on:
+  push:
+    branches: [feat/ffmpeg-render-verification]
+  pull_request:
+    paths:
+      - app.py
+      - tests/**
+      - .github/workflows/ffmpeg-tests.yml
+jobs:
+  ffmpeg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pytest
+      - name: Run real trim-and-concat tests
+        run: python -m pytest -q tests/
+      - name: Smoke test deployed Railway staging (read-only)
+        shell: bash
+        env:
+          STAGING_URL: https://x1-render-staging-staging.up.railway.app
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os, urllib.request, urllib.error, time
+          base=os.environ['STAGING_URL']
+          for attempt in range(8):
+              try:
+                  with urllib.request.urlopen(base+'/healthz', timeout=12) as response:
+                      health=json.load(response)
+                  assert health.get('ok') is True, health
+                  assert health.get('execution_enabled') is False, health
+                  print('Railway staging health OK; rendering disabled')
+                  break
+              except Exception:
+                  if attempt==7:
+                      raise
+                  time.sleep(5)
+          request=urllib.request.Request(base+'/v1/render',data=b'{}',headers={'Content-Type':'application/json'},method='POST')
+          try:
+              urllib.request.urlopen(request,timeout=12)
+              raise AssertionError('Unauthenticated rendering was accepted')
+          except urllib.error.HTTPError as exc:
+              assert exc.code==401, f'Unexpected status: {exc.code}'
+              print('Unauthenticated render rejected with 401')
+          request=urllib.request.Request(
+              base+'/v1/preview-mp4',
+              data=json.dumps({
+                  'project_id':'10401de1-7307-47e6-8069-8bfcd3973bff',
+                  'asset_id':'fcf01f81-b373-433a-9fc4-454a438c7c40',
+                  'signed_url':'https://example.invalid/source.mp4',
+                  'clips':[{'start_ms':0,'end_ms':1100},{'start_ms':1100,'end_ms':2200}]
+              }).encode(),
+              headers={
+                  'Content-Type':'application/json',
+                  'Origin':'https://gwaldiart.stylo.news',
+              },
+              method='POST',
+          )
+          try:
+              urllib.request.urlopen(request,timeout=12)
+              raise AssertionError('Unauthenticated private preview was accepted')
+          except urllib.error.HTTPError as exc:
+              assert exc.code==401, f'Unexpected preview status: {exc.code}'
+              print('Unauthenticated private preview rejected with 401')
+          PY
