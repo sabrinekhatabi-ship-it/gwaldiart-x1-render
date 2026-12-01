@@ -50,4 +50,24 @@ jobs:
           except urllib.error.HTTPError as exc:
               assert exc.code==401, f'Unexpected status: {exc.code}'
               print('Unauthenticated render rejected with 401')
+          request=urllib.request.Request(
+              base+'/v1/preview-mp4',
+              data=json.dumps({
+                  'project_id':'10401de1-7307-47e6-8069-8bfcd3973bff',
+                  'asset_id':'fcf01f81-b373-433a-9fc4-454a438c7c40',
+                  'signed_url':'https://example.invalid/source.mp4',
+                  'clips':[{'start_ms':0,'end_ms':1100},{'start_ms':1100,'end_ms':2200}]
+              }).encode(),
+              headers={
+                  'Content-Type':'application/json',
+                  'Origin':'https://gwaldiart.stylo.news',
+              },
+              method='POST',
+          )
+          try:
+              urllib.request.urlopen(request,timeout=12)
+              raise AssertionError('Unauthenticated private preview was accepted')
+          except urllib.error.HTTPError as exc:
+              assert exc.code==401, f'Unexpected preview status: {exc.code}'
+              print('Unauthenticated private preview rejected with 401')
           PY
