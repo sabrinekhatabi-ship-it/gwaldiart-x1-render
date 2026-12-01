@@ -22,3 +22,32 @@ jobs:
         run: python -m pip install -r requirements.txt pytest
       - name: Run real trim-and-concat tests
         run: python -m pytest -q tests/
+      - name: Smoke test deployed Railway staging (read-only)
+        shell: bash
+        env:
+          STAGING_URL: https://x1-render-staging-staging.up.railway.app
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os, urllib.request, urllib.error, time
+          base=os.environ['STAGING_URL']
+          for attempt in range(8):
+              try:
+                  with urllib.request.urlopen(base+'/healthz', timeout=12) as response:
+                      health=json.load(response)
+                  assert health.get('ok') is True, health
+                  assert health.get('execution_enabled') is False, health
+                  print('Railway staging health OK; rendering disabled')
+                  break
+              except Exception:
+                  if attempt==7:
+                      raise
+                  time.sleep(5)
+          request=urllib.request.Request(base+'/v1/render',data=b'{}',headers={'Content-Type':'application/json'},method='POST')
+          try:
+              urllib.request.urlopen(request,timeout=12)
+              raise AssertionError('Unauthenticated rendering was accepted')
+          except urllib.error.HTTPError as exc:
+              assert exc.code==401, f'Unexpected status: {exc.code}'
+              print('Unauthenticated render rejected with 401')
+          PY
